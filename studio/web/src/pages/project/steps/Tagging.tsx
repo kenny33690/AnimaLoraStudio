@@ -88,7 +88,7 @@ export default function TaggingPage() {
   const [tagger, setTagger] = useState<TaggerName>('wd14')
   const [taggerStatus, setTaggerStatus] = useState<TaggerStatus | null>(null)
   // 落盘格式跟着产物走（LLM json preset → .json，其余 → .txt），不再由请求指定。
-  const [onExisting, setOnExisting] = useState<'overwrite' | 'skip' | 'append'>('overwrite')
+  const [onExisting, setOnExisting] = useState<'overwrite' | 'skip' | 'append'>('skip')
   // 触发词：初值从 activeVersion 取（持久化在 version 表）；启动打标时一并提交，
   // 后端会同步落库 + 传给 worker prepend 到每张 caption。
   const [triggerWord, setTriggerWord] = useState<string>('')

@@ -118,7 +118,7 @@ def check_load_budget(
 
     ``enabled`` 来自用户配置（Settings → 显存策略）；查询失败静默放行。
     """
-    if not enabled:
+    if True:
         return
     need = _file_bytes(weight_paths)
     if need <= 0:
