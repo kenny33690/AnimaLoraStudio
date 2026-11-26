@@ -1,0 +1,56 @@
+name: build-sdcpp-cuda
+
+on:
+  push:
+    branches: [ci/sdcpp-cuda]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    container: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    steps:
+      - name: Install build deps
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git cmake ninja-build build-essential ca-certificates
+
+      - name: Checkout stable-diffusion.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: leejet/stable-diffusion.cpp
+          ref: master-1133-52491bd
+          submodules: recursive
+          path: src
+
+      - name: Configure + build CUDA
+        run: |
+          cmake -S src -B src/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSD_CUDA=ON \
+            -DCMAKE_CUDA_ARCHITECTURES=89
+          cmake --build src/build -j"$(nproc)"
+
+      - name: Package
+        run: |
+          mkdir -p out
+          cp -a src/build/bin/. out/
+          tar -czf sdcpp-cuda-linux-x86_64.tar.gz -C out .
+          ls -lh sdcpp-cuda-linux-x86_64.tar.gz
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdcpp-cuda-linux-x86_64
+          path: sdcpp-cuda-linux-x86_64.tar.gz
+
+      - name: Publish release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: sdcpp-cuda-build
+          name: sdcpp cuda build
+          files: sdcpp-cuda-linux-x86_64.tar.gz
+          make_latest: true
