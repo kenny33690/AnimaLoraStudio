@@ -121,7 +121,7 @@ export function SettingsField({ label, helpTooltip, children }: {
   children: React.ReactNode
 }) {
   return (
-    <div className="grid grid-cols-[240px_1fr] gap-field items-start">
+    <div className="ui-settings-field grid gap-field items-start">
       <div className="flex items-center gap-related min-w-0 pt-1.5">
         <label className="type-field-label">{label}</label>
         {helpTooltip && <InfoButton>{helpTooltip}</InfoButton>}

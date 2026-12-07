@@ -4,6 +4,8 @@
 @import './styles/version-section.css';
 @import './styles/preprocess-crop.css';
 @import './styles/responsive.css';
+@import './styles/mobile-nav.css';
+@import './styles/mobile-layout.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

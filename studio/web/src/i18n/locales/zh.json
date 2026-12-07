@@ -177,7 +177,9 @@
     "switchToDark": "切到暗色模式",
     "collapse": "折叠",
     "expand": "展开",
-    "collapseLabel": "收起"
+    "collapseLabel": "收起",
+    "open": "打开导航",
+    "close": "关闭导航"
   },
   "projectStepper": {
     "download": "① 下载",

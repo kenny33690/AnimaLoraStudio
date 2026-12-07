@@ -443,11 +443,11 @@ function StageWorkspace() {
         },
       ]}
     >
-      <div className="flex flex-col h-full gap-3 min-h-0">
-        <div className="grid gap-3 flex-1 min-h-0" style={{ gridTemplateColumns: 'minmax(0, 1fr) 240px' }}>
+      <div className="ui-crop-page flex flex-col gap-3 min-h-0">
+        <div className="ui-preprocess-split">
           {/* 左栏 —— 裁剪参数区已删，工作区占满高度；长宽比锁定移到工作区底部固定栏 */}
           <div className="flex flex-col gap-2 min-h-0 min-w-0">
-            <section className="flex flex-col flex-1 min-h-0 rounded-md border border-subtle bg-surface overflow-hidden">
+            <section className="ui-crop-stage flex flex-col flex-1 min-h-0 rounded-md border border-subtle bg-surface overflow-hidden">
               <header className="flex items-center gap-2 shrink-0 px-2.5 py-1.5 border-b border-subtle text-sm">
                 {activeImage && (
                   <span
@@ -459,7 +459,7 @@ function StageWorkspace() {
                 )}
               </header>
 
-              <div className="flex-1 min-h-0 overflow-hidden p-3">
+              <div className="ui-crop-canvas-area flex-1 min-h-0 overflow-hidden p-3">
                 {loading && (
                   <p className="text-fg-tertiary text-sm">{t('preprocessCrop.loading')}</p>
                 )}
@@ -477,10 +477,7 @@ function StageWorkspace() {
                      With 264+ image datasets, a bottom horizontal filmstrip gets squeezed to
                      a hairline. Vertical 3-col grid scrolls cleanly and gives the canvas
                      the full WorkArea height to render in. */
-                  <div
-                    className="grid gap-3 h-full min-h-0"
-                    style={{ gridTemplateColumns: '184px minmax(280px, 1fr) 224px' }}
-                  >
+                  <div className="ui-crop-workspace gap-3 h-full min-h-0">
                     {/* Always render the filmstrip column — when the active filter
                         produces 0 matches (e.g. 「已裁剪 0」), conditionally hiding
                         the whole component would collapse the 3-col grid and push

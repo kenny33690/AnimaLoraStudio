@@ -20,6 +20,7 @@ import {
   type ProjectCtxValue,
   type SelectedProjectValue,
 } from './context/ProjectContext'
+import { MobileNavProvider } from './lib/MobileNav'
 import { useSettingsDrawer } from './lib/SettingsDrawer'
 import ProjectsPage from './pages/Projects'
 import QueuePage from './pages/Queue'
@@ -74,14 +75,16 @@ function QueueDetailRedirect({ tab }: { tab: 'log' | 'monitor' }) {
 function RootLayout() {
   const { t } = useTranslation()
   return (
-    <AppShell
-      navigation={<Sidebar />}
-      topbar={<Topbar />}
-      skipLabel={t('appShell.skipToContent')}
-      overlay={<SettingsDrawer />}
-    >
-      <Outlet />
-    </AppShell>
+    <MobileNavProvider>
+      <AppShell
+        navigation={<Sidebar />}
+        topbar={<Topbar />}
+        skipLabel={t('appShell.skipToContent')}
+        overlay={<SettingsDrawer />}
+      >
+        <Outlet />
+      </AppShell>
+    </MobileNavProvider>
   )
 }
 

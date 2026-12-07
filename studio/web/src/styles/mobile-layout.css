@@ -1,0 +1,226 @@
+/* Phone-width layout for the two fixed-desktop pages: project overview and
+ * settings. Both were built as viewport grids (fractional rows / a fixed 200px
+ * index rail / a 240px label column), which collapse into unreadable slivers
+ * on a 390px portrait phone. Below 900px they become normal vertical flows. */
+
+/* ── Project overview detail grid ─────────────────────────────────────── */
+
+.ui-project-detail-grid {
+  display: grid;
+  grid-template-rows: minmax(300px, 1.4fr) minmax(220px, 1fr);
+  gap: 12px;
+  height: auto;
+  /* The page (not this grid) owns scrolling now: the identity/version/banner
+   * block scrolls away and the tab strip stays sticky. Keep the cards filling
+   * the viewport once the tabs are pinned, without locking the page height. */
+  min-height: calc(100dvh - var(--topbar-h) - 2rem);
+}
+
+.ui-project-detail-grid-top {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 12px;
+  min-height: 0;
+}
+
+.ui-project-detail-grid-bottom {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  min-height: 0;
+}
+
+/* ── Preprocess workspace: content + 260px stats rail ─────────────────── */
+
+.ui-preprocess-split {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 12px;
+  min-height: 0;
+}
+
+/* ── Settings form geometry ───────────────────────────────────────────── */
+
+.ui-settings-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px;
+  gap: 2.5rem;
+  max-width: 1920px;
+}
+
+/* The label + control row: label is a fixed sidebar on desktop, a caption
+ * above the input on phones. */
+.ui-settings-field {
+  grid-template-columns: 240px minmax(0, 1fr);
+}
+
+.ui-settings-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.ui-settings-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  /* SectionIndex is `hidden lg:block`; without this, its 200px track remains
+   * reserved (as an empty column) on tablets and phones. */
+  .ui-settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-page-loose);
+  }
+}
+
+@media (max-width: 899px) {
+  /* Step pages use a viewport-height shell on desktop so each tool can own
+   * its split panes. On phones the panes stack; the shell becomes the scroll
+   * owner, otherwise the lower panes are simply clipped. */
+  [data-step-shell-content] {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .ui-preprocess-split {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 12px;
+    height: auto;
+    min-height: 0;
+  }
+
+  .ui-preprocess-split > :first-child {
+    min-height: min(70vh, 640px);
+  }
+
+  .ui-preprocess-split > aside {
+    flex: none;
+  }
+
+  .ui-project-detail-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    height: auto;
+    min-height: 0;
+  }
+
+  .ui-project-detail-grid-top,
+  .ui-project-detail-grid-bottom {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+  }
+
+  /* ImageGrid is virtualized and needs an explicit height. Other cards also
+   * use h-full internally, so give each mobile slot a readable box instead of
+   * letting flex shrink them to zero. */
+  .ui-project-detail-grid-top > :first-child {
+    flex: none;
+    height: min(58vh, 420px);
+  }
+
+  .ui-project-detail-grid-top > :nth-child(2) {
+    flex: none;
+    height: 300px;
+  }
+
+  .ui-project-detail-grid-bottom > * {
+    flex: none;
+    height: 260px;
+  }
+
+  .ui-settings-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-1);
+  }
+
+  .ui-settings-field > :first-child {
+    padding-top: 0;
+  }
+
+  /* PageHeader already applies px-page; negative margins let the tab strip
+   * scroll edge-to-edge without clipping the first/last label. */
+  .ui-settings-tabs {
+    margin-inline: calc(var(--space-page) * -1);
+    padding-inline: var(--space-page);
+  }
+}
+
+@media (max-width: 520px) {
+  /* Paired settings controls (e.g. width + height) stack instead of squeezing
+   * into two ~160px columns. */
+  .ui-settings-layout .grid-cols-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Crop / inpaint are 3-column canvases on desktop. On phones each column
+ * becomes a vertical stage: filmstrip, canvas, then the properties panel. */
+.ui-crop-workspace,
+.ui-inpaint-workspace {
+  display: grid;
+}
+
+.ui-crop-workspace {
+  grid-template-columns: 184px minmax(280px, 1fr) 224px;
+}
+
+.ui-inpaint-workspace {
+  grid-template-columns: 220px minmax(0, 1fr) 260px;
+}
+
+@media (max-width: 899px) {
+  .ui-crop-page,
+  .ui-inpaint-page {
+    flex: none;
+    height: auto;
+  }
+
+  .ui-crop-stage,
+  .ui-inpaint-stage {
+    flex: none;
+    overflow: visible;
+  }
+
+  .ui-crop-canvas-area,
+  .ui-inpaint-canvas-area {
+    overflow: visible;
+  }
+
+  .ui-crop-workspace,
+  .ui-inpaint-workspace {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    min-height: 0;
+  }
+
+  .ui-crop-workspace > :nth-child(1),
+  .ui-inpaint-workspace > :nth-child(1) {
+    flex: none;
+    height: 200px;
+  }
+
+  .ui-crop-workspace > :nth-child(2),
+  .ui-inpaint-workspace > :nth-child(2) {
+    flex: none;
+    height: min(55vh, 520px);
+  }
+
+  .ui-crop-workspace > :nth-child(3) {
+    flex: none;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  .ui-inpaint-workspace > :nth-child(3) {
+    flex: none;
+    height: 380px;
+  }
+}

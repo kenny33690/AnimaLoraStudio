@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent 
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api, PHASE_ORDER, PHASE_SKIPPABLE, type Version, type VersionPhase, type VersionStatus } from '../api/client'
+import { useIsMobile, useMobileNav } from '../lib/MobileNav'
 import { useSettingsDrawer } from '../lib/SettingsDrawer'
 import { getStoredTheme, toggleTheme, type Theme } from '../lib/theme'
 import Button from './Button'
@@ -63,6 +64,7 @@ const I = {
   check:   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m4 12 5 5 11-12"/></svg>,
   chevL:   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M15 6l-6 6 6 6"/></svg>,
   chevR:   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M9 6l6 6-6 6"/></svg>,
+  close:   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>,
   download:<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>,
   upscale: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="13" width="8" height="8" rx="1"/><path d="M14 10V4h-6"/><path d="M21 3 14 10"/></svg>,
   filter:  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h18l-7 9v6l-4-2v-4z"/></svg>,
@@ -650,6 +652,17 @@ export default function Sidebar() {
   const location = useLocation()
   const view = useProjectView()
   const settingsDrawer = useSettingsDrawer()
+  const mobileNav = useMobileNav()
+  const isMobile = useIsMobile()
+  const asideRef = useRef<HTMLElement | null>(null)
+
+  // Closed drawer must be completely out of the tab order on phones.
+  useEffect(() => {
+    const el = asideRef.current
+    if (!el) return
+    if (isMobile && !mobileNav.isOpen) el.setAttribute('inert', '')
+    else el.removeAttribute('inert')
+  }, [isMobile, mobileNav.isOpen])
 
   // 路由内的 pid（用于步骤高亮）；离开项目页后回退到粘性快照的项目 id，让项目区
   // 跨页保留用于导航。
@@ -675,7 +688,9 @@ export default function Sidebar() {
   })
 
   const expanded = expandedOverride ?? true
-  const collapsed = !expanded
+  // The phone drawer always shows full labels; the icon rail is a desktop
+  // affordance only.
+  const collapsed = isMobile ? false : !expanded
 
   const toggle = () => {
     const next = !expanded
@@ -689,21 +704,42 @@ export default function Sidebar() {
   }
 
   return (
-    <aside
-      className="ui-app-shell-sidebar shrink-0 bg-sunken border-r border-subtle flex flex-col overflow-hidden h-full"
-      data-collapsed={collapsed}
-    >
-      <div
-        className={`ui-app-shell-sidebar-brand flex items-center border-b border-subtle shrink-0 px-3.5 ${collapsed ? 'justify-center' : ''}`}
+    <>
+      <aside
+        ref={asideRef}
+        className="ui-app-shell-sidebar shrink-0 bg-sunken border-r border-subtle flex flex-col overflow-hidden h-full"
+        data-collapsed={collapsed}
+        data-mobile-open={mobileNav.isOpen}
       >
-        <Logo collapsed={collapsed} />
-      </div>
+        <div
+          className={`ui-app-shell-sidebar-brand flex items-center border-b border-subtle shrink-0 px-3.5 ${collapsed ? 'justify-center' : 'justify-between'}`}
+        >
+          <Logo collapsed={collapsed} />
+          {!collapsed && (
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnly
+              onClick={mobileNav.close}
+              aria-label={t('sidebar.close')}
+              title={t('sidebar.close')}
+              className="ui-mobile-nav-close"
+            >
+              {I.close}
+            </Button>
+          )}
+        </div>
 
-      <nav
-        id="primary-navigation"
-        aria-label={t('sidebar.navigation')}
-        className={`ui-app-shell-sidebar-nav flex-1 flex flex-col gap-0.5 ${collapsed ? 'ui-app-shell-sidebar-nav-collapsed px-1 py-2.5' : 'px-2 py-3.5'}`}
-      >
+        <nav
+          id="primary-navigation"
+          aria-label={t('sidebar.navigation')}
+          onClick={(event) => {
+            if (isMobile && (event.target as HTMLElement).closest('a')) {
+              mobileNav.close()
+            }
+          }}
+          className={`ui-app-shell-sidebar-nav flex-1 flex flex-col gap-0.5 ${collapsed ? 'ui-app-shell-sidebar-nav-collapsed px-1 py-2.5' : 'px-2 py-3.5'}`}
+        >
         <NavItem to="/" label={t('nav.projects')} icon={I.folder} active={location.pathname === '/'} collapsed={collapsed} prominent />
 
         {/* 当前项目下的全部内容（概览 + ①② + VersionPanel + ③-⑦）夹在 项目 / 队列 之间。
@@ -723,28 +759,43 @@ export default function Sidebar() {
         <NavItem to="/tools/presets" label={t('nav.presets')} icon={I.preset} active={isMain('/tools/presets')} collapsed={collapsed} />
         <NavItem to="/tools/monitor" label={t('nav.monitor')} icon={I.monitor} active={isMain('/tools/monitor')} collapsed={collapsed} />
         <NavButton
-          onClick={() => settingsDrawer.isOpen ? void settingsDrawer.close() : settingsDrawer.open()}
+          onClick={() => {
+            if (isMobile) mobileNav.close()
+            if (settingsDrawer.isOpen) void settingsDrawer.close()
+            else settingsDrawer.open()
+          }}
           label={t('nav.settings')}
           icon={I.cog}
           active={false}
           collapsed={collapsed}
         />
         <ThemeToggle collapsed={collapsed} />
-        <Button
-          variant="ghost"
-          size="sm"
-          iconOnly={collapsed}
-          onClick={toggle}
-          aria-controls="primary-navigation"
-          aria-expanded={!collapsed}
-          aria-label={collapsed ? t('sidebar.expand') : t('sidebar.collapse')}
-          title={collapsed ? t('sidebar.expand') : t('sidebar.collapse')}
-          className={`mt-related ${collapsed ? 'mx-auto' : 'w-full justify-start'}`}
-        >
-          {collapsed ? I.chevR : I.chevL}
-          {!collapsed && <span>{t('sidebar.collapseLabel')}</span>}
-        </Button>
+        {!isMobile && (
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly={collapsed}
+            onClick={toggle}
+            aria-controls="primary-navigation"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? t('sidebar.expand') : t('sidebar.collapse')}
+            title={collapsed ? t('sidebar.expand') : t('sidebar.collapse')}
+            className={`mt-related ${collapsed ? 'mx-auto' : 'w-full justify-start'}`}
+          >
+            {collapsed ? I.chevR : I.chevL}
+            {!collapsed && <span>{t('sidebar.collapseLabel')}</span>}
+          </Button>
+        )}
       </div>
-    </aside>
+      </aside>
+      <button
+        type="button"
+        className="ui-mobile-nav-backdrop"
+        data-open={mobileNav.isOpen}
+        aria-label={t('sidebar.close')}
+        tabIndex={-1}
+        onClick={mobileNav.close}
+      />
+    </>
   )
 }

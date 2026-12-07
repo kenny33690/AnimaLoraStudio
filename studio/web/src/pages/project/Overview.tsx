@@ -1100,12 +1100,12 @@ function DetailGrid({ project, version }: { project: ProjectDetail; version: Ver
   const regCount = version?.stats?.reg_image_count ?? 0
 
   return (
-    <div style={{ display: 'grid', gridTemplateRows: '1.4fr 1fr', gap: 12, height: '100%', minHeight: 0 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: 12, minHeight: 0 }}>
+    <div className="ui-project-detail-grid">
+      <div className="ui-project-detail-grid-top">
         <TrainSetCard project={project} version={version} />
         <TagDistCard project={project} version={version} />
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, minHeight: 0 }}>
+      <div className="ui-project-detail-grid-bottom">
         <HistTileCard
           title={t('overview.detail.resolutionDist')}
           bins={pixelBins}
@@ -1348,8 +1348,9 @@ export default function ProjectOverview() {
   ]
 
   return (
-    <div className="fade-in flex flex-col h-full min-h-0">
-      {/* ── 顶部三段：Identity / VersionRail / StatusBanner ──── */}
+    <div className="fade-in flex min-h-0 flex-col">
+      {/* ── 顶部三段：Identity / VersionRail / StatusBanner ────
+       * 不做视口冻结：整页先随主滚动区滚走，只有下面的 tab 条 sticky。 */}
       <div className="shrink-0 border-b border-subtle bg-canvas px-page pt-section pb-related flex flex-col gap-related">
         <Identity
           project={project}
@@ -1384,7 +1385,7 @@ export default function ProjectOverview() {
         onChange={setActiveTab}
         ariaLabel={t('overview.tabsAriaLabel')}
         idPrefix="project-overview-tab"
-        className="shrink-0 px-page"
+        className="sticky top-0 z-20 shrink-0 bg-canvas px-page"
       />
 
       {/* ── Tab body ──── */}
@@ -1392,20 +1393,20 @@ export default function ProjectOverview() {
         id={overviewPanelId}
         role="tabpanel"
         aria-labelledby={selectionItemId('project-overview-tab', activeTab)}
-        className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden"
+        className="flex min-h-0 min-w-0 flex-col"
       >
         {activeTab === 'details' && (
-          <div className="px-page pt-related pb-page flex-1 min-h-0 overflow-y-auto">
+          <div className="px-page pt-related pb-page">
             <DetailGrid project={project} version={selectedVersion} />
           </div>
         )}
         {activeTab === 'tasks' && (
-          <div className="flex-1 min-h-0 overflow-y-auto">
+          <div>
             <VersionTasksPanel projectId={project.id} versionId={selectedVid} />
           </div>
         )}
         {activeTab === 'output' && (
-          <div className="flex-1 min-h-0 overflow-y-auto">
+          <div>
             <VersionOutputPanel version={selectedVersion} latestTask={latestTask} />
           </div>
         )}

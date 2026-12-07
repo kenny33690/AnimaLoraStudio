@@ -9,6 +9,15 @@ export default defineConfig({
   base: '/',
   server: {
     port: 5173,
+    // Tailscale MagicDNS (and any other explicit preview host) arrives as a
+    // real Host header. Vite's DNS-rebinding guard otherwise rejects it even
+    // when the listener is bound to 0.0.0.0.
+    allowedHosts: [
+      'wsl.tail4741c1.ts.net',
+      '.ts.net',
+      'localhost',
+      '127.0.0.1',
+    ],
     proxy: {
       '/api': 'http://127.0.0.1:8765',
       '/samples': 'http://127.0.0.1:8765',

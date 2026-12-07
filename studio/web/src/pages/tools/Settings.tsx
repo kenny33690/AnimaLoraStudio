@@ -289,12 +289,12 @@ export default function SettingsPage() {
 
   // Tab nav 抽出来传给 PageHeader 的 tabs prop（取代旧的 subtitle 位置）。
   const tabNav = (
-    <nav className="flex gap-1 -mb-section">
+    <nav className="ui-settings-tabs flex gap-1 -mb-section">
       {TAB_LIST.map((item) => (
         <button
           key={item.id}
           onClick={() => switchTab(item.id)}
-          className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
+          className={`shrink-0 px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
             tab === item.id
               ? 'border-accent text-fg-primary'
               : 'border-transparent text-fg-tertiary hover:text-fg-secondary'
@@ -328,7 +328,7 @@ export default function SettingsPage() {
       />
 
       <div ref={scrollContainerRef} data-testid="settings-scroll-container" className="p-page pb-12 flex-1 overflow-y-auto">
-      <div className="grid gap-10 max-w-[1920px]" style={{ gridTemplateColumns: 'minmax(0,1fr) 200px' }}>
+      <div className="ui-settings-layout">
       <div className="flex flex-col gap-page-loose min-w-0">
 
       {error && (

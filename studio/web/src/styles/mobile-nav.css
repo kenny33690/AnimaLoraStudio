@@ -1,0 +1,98 @@
+/* Phone navigation.
+ *
+ * The desktop shell keeps a fixed rail. Below 900px that rail becomes an
+ * off-canvas drawer; the topbar gains a hamburger trigger and the drawer is
+ * closed by default. Keeping this in CSS (rather than a second JS breakpoint)
+ * means the layout stays correct while resizing a phone between portrait and
+ * landscape. */
+
+.ui-mobile-nav-trigger,
+.ui-mobile-nav-close,
+.ui-mobile-nav-backdrop {
+  display: none;
+}
+
+@media (max-width: 899px) {
+  .ui-app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ui-app-shell-sidebar {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-start: 0;
+    z-index: 70;
+    width: min(86vw, 320px);
+    max-width: 320px;
+    height: 100dvh;
+    transform: translateX(-100%);
+    transition: transform 180ms ease-out;
+    box-shadow: var(--sh-xl);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .ui-app-shell-sidebar[data-collapsed='true'] {
+    width: min(86vw, 320px);
+  }
+
+  .ui-app-shell-sidebar[data-mobile-open='true'] {
+    transform: translateX(0);
+  }
+
+  .ui-mobile-nav-trigger {
+    display: inline-flex;
+  }
+
+  .ui-mobile-nav-close {
+    display: inline-flex;
+  }
+
+  .ui-mobile-nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    border: 0;
+    padding: 0;
+    background: rgba(10, 9, 6, 0.46);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease-out;
+  }
+
+  .ui-mobile-nav-backdrop[data-open='true'] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* The topbar is a single tight row on phones: trigger + current crumb +
+   * global actions. Ancestor crumbs and the running-task capsule yield space. */
+  .ui-app-shell-topbar {
+    gap: var(--s-2);
+    padding-inline: var(--s-3);
+  }
+
+  .ui-app-shell-running-task {
+    display: none;
+  }
+
+  .ui-app-shell-breadcrumbs {
+    gap: 0;
+    min-width: 0;
+  }
+
+  .ui-app-shell-breadcrumb-item:not(:last-child) {
+    display: none;
+  }
+
+  .ui-app-shell-breadcrumb-sep {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-app-shell-sidebar,
+  .ui-mobile-nav-backdrop {
+    transition: none;
+  }
+}

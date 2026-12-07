@@ -488,8 +488,8 @@ function InpaintWorkspace() {
       }
       belowHeader={<PreprocessToolsBar current="inpaint" projectId={project.id} versionId={vid} />}
     >
-      <div className="flex flex-col h-full gap-3 min-h-0">
-        <section className="flex flex-col flex-1 min-h-0 rounded-md border border-subtle bg-surface overflow-hidden">
+      <div className="ui-inpaint-page flex flex-col gap-3 min-h-0">
+        <section className="ui-inpaint-stage flex flex-col flex-1 min-h-0 rounded-md border border-subtle bg-surface overflow-hidden">
           <header className="flex items-center gap-2 shrink-0 px-2.5 py-1.5 border-b border-subtle text-sm">
             {activeImage && (
               <span
@@ -522,15 +522,12 @@ function InpaintWorkspace() {
             >{t('preprocessInpaint.clearActive')}</Button>
           </header>
 
-          <div className="flex-1 min-h-0 overflow-hidden p-3">
+          <div className="ui-inpaint-canvas-area flex-1 min-h-0 overflow-hidden p-3">
             {loading && (
               <p className="text-fg-tertiary text-sm">{t('preprocessInpaint.loading')}</p>
             )}
             {!loading && (
-              <div
-                className="grid gap-3 h-full min-h-0"
-                style={{ gridTemplateColumns: '220px minmax(0, 1fr) 260px' }}
-              >
+              <div className="ui-inpaint-workspace gap-3 h-full min-h-0">
                 <Filmstrip
                   items={filteredImages}
                   activeName={activeName}

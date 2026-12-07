@@ -6,6 +6,7 @@ import { api, type Task } from '../api/client'
 import { useEventStream, type StudioEvent } from '../lib/useEventStream'
 import { useMonitorProgress } from '../lib/useMonitorProgress'
 import { useAnnouncements } from '../lib/Announcements'
+import { useMobileNav } from '../lib/MobileNav'
 import CommandPalette from './CommandPalette'
 import Button, { buttonClassName } from './Button'
 import SystemStats from './SystemStats'
@@ -13,6 +14,12 @@ import SystemStats from './SystemStats'
 const SearchIcon = (
   <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
     <circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" />
+  </svg>
+)
+
+const MenuIcon = (
+  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <path d="M4 6h16M4 12h16M4 18h16" />
   </svg>
 )
 
@@ -122,6 +129,7 @@ function hasBlockingTaskDialog(): boolean {
 export default function Topbar() {
   const { t } = useTranslation()
   const crumbs = useBreadcrumbs()
+  const mobileNav = useMobileNav()
   const ctx = useProjectCtx()
   const { unreadCount, updateInfo, open, openCenter } = useAnnouncements()
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -216,6 +224,19 @@ export default function Topbar() {
   return (
     <>
       <header className="ui-app-shell-topbar flex shrink-0 items-center border-b border-subtle bg-canvas">
+        <Button
+          variant="secondary"
+          size="sm"
+          iconOnly
+          onClick={mobileNav.toggle}
+          aria-label={t('sidebar.open')}
+          aria-controls="primary-navigation"
+          aria-expanded={mobileNav.isOpen}
+          className="ui-mobile-nav-trigger shrink-0"
+        >
+          {MenuIcon}
+        </Button>
+
         <nav className="ui-app-shell-breadcrumbs" aria-label={t('topbar.breadcrumbs')}>
           {crumbs.map((b, i) => {
             const isLast = i === crumbs.length - 1
@@ -226,7 +247,7 @@ export default function Topbar() {
                 : 'text-fg-secondary hover:text-fg-primary transition-colors')
             return (
               <span key={i} className="ui-app-shell-breadcrumb-item">
-                {i > 0 && <span className="text-fg-tertiary select-none">/</span>}
+                {i > 0 && <span className="ui-app-shell-breadcrumb-sep text-fg-tertiary select-none">/</span>}
                 {!isLast && b.to ? (
                   <Link to={b.to} className={`ui-app-shell-breadcrumb-label ${cls}`} title={b.label}>{b.label}</Link>
                 ) : (

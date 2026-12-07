@@ -772,7 +772,13 @@ def cmd_dev(args: argparse.Namespace) -> int:
 
     pg = ProcGroup()
     try:
-        pg.spawn("frontend", _npm_argv(npm, ["run", "dev", "--", "--port", str(args.fe_port)]), cwd=WEB_DIR)
+        vite_args = ["run", "dev", "--", "--port", str(args.fe_port)]
+        # Phone / LAN preview: uvicorn already follows --host, but Vite defaults
+        # to loopback. Keep localhost behavior unchanged; only widen when the
+        # caller explicitly asked for a non-loopback bind.
+        if args.host not in ("127.0.0.1", "localhost"):
+            vite_args.extend(["--host", args.host])
+        pg.spawn("frontend", _npm_argv(npm, vite_args), cwd=WEB_DIR)
         pg.spawn(
             "backend",
             [
