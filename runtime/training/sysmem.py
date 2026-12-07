@@ -182,8 +182,19 @@ def check_pinned_budget(need_bytes: int, *, blocks: int) -> None:
 
     只在训练启动期调用一次（B6：失败即报错、不静默降级；分配失败只可能发生
     在启动那一刻，见 §8.1）。查询失败静默放行，与既有护栏口径一致。
+
+    与 ``check_load_budget`` 一样受 ``LORA_RAM_GUARD`` 总开关控制：用户在
+    Settings → 训练关闭内存水位保护时，这里也不应再拦截（此前该开关只关了
+    load budget，pinned budget 仍会 fail-fast，导致设置与实际行为不一致）。
     """
     if need_bytes <= 0:
+        return
+    if not guard_enabled_from_env():
+        logger.warning(
+            "check_pinned_budget: RAM guard disabled (LORA_RAM_GUARD=0); "
+            "pinning %.2f GB for %d blocks without the safety check",
+            need_bytes / 1024**3, blocks,
+        )
         return
     avail = available_ram_bytes()
     if avail is None:

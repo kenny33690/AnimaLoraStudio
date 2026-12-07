@@ -191,3 +191,15 @@ def test_pinned_budget_silent_when_query_fails(monkeypatch):
 
 def test_pinned_budget_noop_for_zero():
     sysmem.check_pinned_budget(0, blocks=0)
+
+
+def test_pinned_budget_honors_global_ram_guard_switch(monkeypatch):
+    """Settings 关闭水位保护（LORA_RAM_GUARD=0）时 pinned 预算不再拦截。
+
+    该开关此前只关 load budget，pinned budget 仍 fail-fast，设置与实际行为
+    不一致 —— 用户明确关掉保护时应由用户承担换页风险。
+    """
+    monkeypatch.setenv("LORA_RAM_GUARD", "0")
+    monkeypatch.setattr(sysmem, "available_ram_bytes", lambda: 1 * _GIB)
+    sysmem.check_pinned_budget(int(20 * _GIB), blocks=28)
+

@@ -22,17 +22,28 @@ class AnimaFamily:
     def load_dit(self, path, device, dtype, *,
                  attention_backend: str = "flash_attn", repo_root=None,
                  purpose: str = "train", blocks_to_swap: int = 0):
-        # purpose 是量化推理旋钮（krea2 fp8）；Anima 无量化形态，接受并忽略
-        del purpose
-        from training.families.anima.loader import load_anima_model
         from training.model_loading import enable_xformers
 
-        model = load_anima_model(
-            path, device, dtype, repo_root,
-            flash_attn=(attention_backend == "flash_attn"),
-            blocks_to_swap=blocks_to_swap,
-            attention_backend=attention_backend,
-        )
+        # 推理与训练分流：推理直接以 bf16 构建（省掉 fp32 峰值），训练保持
+        # 原来的 fp32 构建 + cast，数值路径完全不变。
+        if purpose == "generate":
+            from training.families.anima.loader import load_anima_model_inference
+
+            model = load_anima_model_inference(
+                path, device, dtype, repo_root,
+                flash_attn=(attention_backend == "flash_attn"),
+                blocks_to_swap=blocks_to_swap,
+                attention_backend=attention_backend,
+            )
+        else:
+            from training.families.anima.loader import load_anima_model
+
+            model = load_anima_model(
+                path, device, dtype, repo_root,
+                flash_attn=(attention_backend == "flash_attn"),
+                blocks_to_swap=blocks_to_swap,
+                attention_backend=attention_backend,
+            )
         if attention_backend == "xformers":
             enable_xformers(model)
         return model

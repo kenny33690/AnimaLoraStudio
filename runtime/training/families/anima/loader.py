@@ -126,7 +126,8 @@ def place_model_for_block_swap(model, device, dtype, blocks_to_swap: int) -> int
 
 def load_anima_model(transformer_path, device, dtype, repo_root, *,
                      flash_attn: bool = True, blocks_to_swap: int = 0,
-                     attention_backend: str = ""):
+                     attention_backend: str = "",
+                     build_dtype=None):
     """加载 Anima transformer 模型。
 
     `flash_attn=False` 显式禁用 flash_attn fast path（attention_backend=xformers/none
@@ -181,7 +182,24 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
 
     # 从 checkpoint header 推断架构（层数由文件决定，不查表）
     arch = inspect_anima_checkpoint(transformer_path)
-    model = Anima(**arch_to_config(arch))
+    if build_dtype is not None:
+        # 推理专用：直接以目标 dtype 构建，避免「fp32 建 → cast」的 2× 峰值。
+        # 显式写 dtype 的 buffer（RoPE 的 seq / dim_*_range）仍是 fp32；其余
+        # persistent buffer 会被 checkpoint 权重覆盖，不受构建 dtype 影响。
+        import torch
+
+        prev_dtype = torch.get_default_dtype()
+        torch.set_default_dtype(build_dtype)
+        try:
+            model = Anima(**arch_to_config(arch))
+        finally:
+            torch.set_default_dtype(prev_dtype)
+        logger.info(
+            "inference loader: built Anima directly in %s (no fp32 staging copy)",
+            build_dtype,
+        )
+    else:
+        model = Anima(**arch_to_config(arch))
 
     # 加载权重
     sd = drop_derived_buffers(_load_safetensors_state_dict(Path(transformer_path)))
@@ -210,6 +228,24 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
         "train.anima_model_loaded", channels=arch.model_channels, blocks=arch.num_blocks,
     ))
     return model
+
+
+def load_anima_model_inference(transformer_path, device, dtype, repo_root, *,
+                               flash_attn: bool = True, blocks_to_swap: int = 0,
+                               attention_backend: str = ""):
+    """推理专用加载路径（与训练路径分离）。
+
+    与 ``load_anima_model`` 的唯一区别：模型直接以 ``dtype`` 构建，不再先建
+    fp32 再 cast。9.7GB 内存的机器上，2.09B 模型的 fp32 峰值 ~8.4GB 是 OOM /
+    换页风暴的主因；直接 bf16 构建把这段峰值砍到 ~4.2GB，训练路径完全不动。
+    """
+    return load_anima_model(
+        transformer_path, device, dtype, repo_root,
+        flash_attn=flash_attn,
+        blocks_to_swap=blocks_to_swap,
+        attention_backend=attention_backend,
+        build_dtype=dtype,
+    )
 
 
 def load_text_encoders(
