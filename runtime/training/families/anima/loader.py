@@ -7,6 +7,7 @@ llm_adapter 缺失兜底、Qwen+T5 双 encoder）；VAEWrapper / load_vae 为跨
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from pathlib import Path
@@ -20,6 +21,7 @@ from training.model_loading import (
     _load_safetensors_state_dict,
     _load_weights_best_effort,
     _load_weights_streaming,
+    skip_random_init,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,6 +84,28 @@ def drop_derived_buffers(sd: dict) -> dict:
     return {k: v for k, v in sd.items() if k not in dropped_set}
 
 
+def _assert_skip_init_safe(model, info: dict, loaded_keys) -> None:
+    """跳过随机初始化后，checkpoint 必须覆盖全部参数。
+
+    llm_adapter 例外：checkpoint 完全没有它时 loader 会显式禁用（置 None），
+    不会被前向使用；但只缺一部分仍会报错（不能一半随机一半加载）。派生
+    RoPE buffer 不是 Parameter，由 __init__ 重算。
+    """
+    has_llm_adapter = any("llm_adapter" in key for key in loaded_keys)
+    param_names = set(dict(model.named_parameters()).keys())
+    missing = sorted(
+        key for key in info.get("missing", ())
+        if key in param_names
+        and (has_llm_adapter or not key.startswith("llm_adapter."))
+    )
+    if missing:
+        preview = ", ".join(missing[:8])
+        raise RuntimeError(
+            f"Transformer checkpoint 缺少 {len(missing)} 个参数（{preview}），"
+            f"不能跳过随机初始化——这些参数会保持未初始化内存。请使用完整权重。"
+        )
+
+
 def place_model_for_block_swap(model, device, dtype, blocks_to_swap: int) -> int:
     """换出层不上卡的模型放置：CPU 内 cast 到 dtype，只把非换出部分搬上 GPU。
 
@@ -129,7 +153,7 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
                      flash_attn: bool = True, blocks_to_swap: int = 0,
                      attention_backend: str = "",
                      build_dtype=None, qlora: bool = False,
-                     pre_quantize=None):
+                     pre_quantize=None, skip_init: bool = True):
     """加载 Anima transformer 模型。
 
     `flash_attn=False` 显式禁用 flash_attn fast path（attention_backend=xformers/none
@@ -146,6 +170,11 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
     `pre_quantize`：QLoRA 专用的量化前钩子 ``fn(name, Linear)``；在每层被替换
     成 4-bit 之前调用，此时权重仍是原始浮点。Ortho / T-LoRA(ortho) 用它预
     计算 SVD 基（见 utils.ortho_adapter.build_qlora_basis_hook）。
+
+    `skip_init=True`（默认）：建模型时跳过随机分布初始化——权重马上会被
+    checkpoint 覆盖，Anima 2B 在 CPU 上这段随机初始化约 60s。加载后会校验
+    checkpoint 覆盖了全部参数，缺失参数直接报错（不会留下未初始化内存）。
+    只有“建完不加载完整权重”的特殊调用才需要设 False。
     """
     # repo_root 参数保留但已不使用（sister 契约签名「可加不可减不可改」）：模型
     # 代码随仓库发布，走正常 import —— 单一模块身份，exec-load 已退役（多模型
@@ -199,24 +228,26 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
             )
         # 4-bit 底模同样先以目标 dtype 建，避免 fp32 的 2× 峰值。
         build_dtype = build_dtype or dtype
-    if build_dtype is not None:
-        # 直接以目标 dtype 构建，避免「fp32 建 → cast」的 2× 峰值。
-        # 显式写 dtype 的 buffer（RoPE 的 seq / dim_*_range）仍是 fp32；其余
-        # persistent buffer 会被 checkpoint 权重覆盖，不受构建 dtype 影响。
-        import torch
+    init_ctx = skip_random_init() if skip_init else contextlib.nullcontext()
+    with init_ctx:
+        if build_dtype is not None:
+            # 直接以目标 dtype 构建，避免「fp32 建 → cast」的 2× 峰值。
+            # 显式写 dtype 的 buffer（RoPE 的 seq / dim_*_range）仍是 fp32；其余
+            # persistent buffer 会被 checkpoint 权重覆盖，不受构建 dtype 影响。
+            import torch
 
-        prev_dtype = torch.get_default_dtype()
-        torch.set_default_dtype(build_dtype)
-        try:
+            prev_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(build_dtype)
+            try:
+                model = Anima(**arch_to_config(arch))
+            finally:
+                torch.set_default_dtype(prev_dtype)
+            logger.info(
+                "loader: built Anima directly in %s (no fp32 staging copy)%s",
+                build_dtype, " [qlora]" if qlora else "",
+            )
+        else:
             model = Anima(**arch_to_config(arch))
-        finally:
-            torch.set_default_dtype(prev_dtype)
-        logger.info(
-            "loader: built Anima directly in %s (no fp32 staging copy)%s",
-            build_dtype, " [qlora]" if qlora else "",
-        )
-    else:
-        model = Anima(**arch_to_config(arch))
 
     # 加载权重
     if qlora:
@@ -233,6 +264,8 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
         info = _load_weights_best_effort(model, sd, label="Transformer")
         loaded_keys = set(sd.keys())
         del sd
+    if skip_init:
+        _assert_skip_init_safe(model, info, loaded_keys)
     del info
 
     # 如果 checkpoint 中完全没有 llm_adapter 权重，随机初始化会把 cross-attn 条件搞乱，直接禁用更安全

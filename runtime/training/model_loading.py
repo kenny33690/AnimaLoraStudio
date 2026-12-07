@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sys
@@ -26,6 +27,40 @@ from studio.infrastructure.log_messages import msg
 
 
 logger = logging.getLogger(__name__)
+
+#: 随机分布初始化。模型随后会被完整 checkpoint 覆盖时，这些调用是纯浪费：
+#: Anima 2B 在 CPU 上做 trunc_normal_ / kaiming_uniform_ 约 60s。
+_RANDOM_INIT_FNS = (
+    "trunc_normal_", "kaiming_uniform_", "kaiming_normal_",
+    "xavier_uniform_", "xavier_normal_", "orthogonal_",
+    "uniform_", "normal_",
+)
+
+
+@contextlib.contextmanager
+def skip_random_init():
+    """临时把随机初始化函数替换成 no-op，用于“建完马上 load 完整 checkpoint”。
+
+    只跳过随机分布初始化；``zeros_`` / ``ones_`` / ``eye_`` 等确定性初始化
+    保留（norm 层、派生 buffer 依赖它们）。调用方必须在加载后确认 checkpoint
+    覆盖了所有参数（loader 里的缺失参数检查会兜底），否则会留下未初始化内存。
+
+    非线程安全；只在模型构建这一小段使用。
+    """
+    from torch.nn import init as torch_init
+
+    saved = {name: getattr(torch_init, name) for name in _RANDOM_INIT_FNS}
+
+    def _noop(tensor, *args, **kwargs):
+        return tensor
+
+    try:
+        for name in _RANDOM_INIT_FNS:
+            setattr(torch_init, name, _noop)
+        yield
+    finally:
+        for name, fn in saved.items():
+            setattr(torch_init, name, fn)
 
 
 # ============================================================================
