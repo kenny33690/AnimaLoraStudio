@@ -346,11 +346,12 @@ def _validate_int8_base(ctx: TrainingContext) -> bool:
     return True
 
 
-#: QLoRA 4-bit 底模下能正确训练的适配器：LyCORIS 的 lora / lokr / loha 走 bypass，
-#: 只调用底模前向并单独计算增量。ortho / tlora 初始化或前向要读底模原始数值；
-#: riemann 包装层按 ``weight.shape`` 建低秩矩阵，4-bit 打包后的形状是 [N, K/2]，
-#: 会静默错位——三者都拒绝。
-_QLORA_LORA_TYPES = frozenset({"lora", "lokr", "loha"})
+#: QLoRA 4-bit 底模下能正确训练的适配器：
+#: - lora / lokr / loha 走 LyCORIS bypass，只调用底模前向并单独计算增量；
+#: - riemann 包装层用 ``in_features/out_features`` 建低秩基（不是打包后的
+#:   ``weight.shape``），前向是 ``org(x) + ΔW(x)``，同样不碰底模数值。
+#: ortho / tlora 初始化要对底模权重做 SVD，4-bit 打包码下不可用——拒绝。
+_QLORA_LORA_TYPES = frozenset({"lora", "lokr", "loha", "riemann"})
 
 
 def _validate_qlora_base(ctx: TrainingContext) -> bool:

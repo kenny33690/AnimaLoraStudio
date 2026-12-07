@@ -146,6 +146,39 @@ def test_lokr_on_nf4_base_forces_bypass_and_trains() -> None:
     assert any(p.grad is not None for p in adapter.get_params())
 
 
+@_NEED_4BIT
+def test_riemann_on_nf4_base_uses_logical_dims_and_trains() -> None:
+    """Riemann 用 in/out_features 建基；不能读打包后的 [N, K/2] shape。"""
+    from training.families.anima.preset import ANIMA_PRESET
+    from utils.riemann_lora_adapter import RiemannLoRAAdapter
+
+    torch.manual_seed(0)
+    model = _MockDiT(d=64).to(torch.bfloat16)
+    replace_linear_with_4bit(model, compute_dtype=torch.bfloat16, min_numel=0)
+    model = model.to("cuda")
+
+    # 前提：4-bit 打包后 weight 是扁平 uint8（numel=K*N/2），不是逻辑 [64, 64]
+    packed = model.q_proj.weight
+    assert packed.dtype == torch.uint8
+    assert packed.numel() == 64 * 64 // 2
+    assert tuple(packed.shape) != (64, 64)
+
+    adapter = RiemannLoRAAdapter(rank=4, preset=ANIMA_PRESET)
+    adapter.inject(model)
+    assert adapter.loras, "preset 应至少匹配一个 q/k/v/output_proj"
+    for layer in adapter.loras:
+        assert tuple(layer.a_l.shape) == (64, 4)
+        assert tuple(layer.lora_b.shape) == (64, 4)
+        assert tuple(layer.b_r.shape) == (64, 4)
+
+    x = torch.randn(2, 64, dtype=torch.bfloat16, device="cuda", requires_grad=True)
+    model(x).sum().backward()
+    assert all(
+        p.grad is not None and torch.isfinite(p.grad).all()
+        for p in adapter.get_params()
+    )
+
+
 # ─── 3. 组合校验 fail-fast ──────────────────────────────────────────────────
 
 
@@ -179,13 +212,17 @@ def test_validate_qlora_accepts_supported_combo(_qlora_env) -> None:
     assert _qlora_env._validate_qlora_base(_ctx()) is True
 
 
+def test_validate_qlora_accepts_riemann(_qlora_env) -> None:
+    """Riemann 只依赖 in/out_features，4-bit 底模下同样成立。"""
+    assert _qlora_env._validate_qlora_base(_ctx(lora_type="riemann")) is True
+
+
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [
         ({"grad_checkpoint": False}, "grad_checkpoint"),
         ({"lora_dora": True}, "lora_dora"),
         ({"lora_type": "ortho"}, "lora_type"),
-        ({"lora_type": "riemann"}, "lora_type"),
         ({"lora_type": "tlora"}, "lora_type"),
         ({"blocks_to_swap": 8}, "blocks_to_swap"),
     ],

@@ -62,7 +62,9 @@ class RiemannLoRALinear(nn.Module):
         self.org_module.requires_grad_(False)
         self.multiplier = float(multiplier)
 
-        out_dim, in_dim = org_module.weight.shape
+        # 用 in/out_features 而不是 weight.shape：量化底模（bitsandbytes NF4）的
+        # weight 是 uint8 打包的 [out, in/2]，按 shape 建基会把输入维算少一半。
+        out_dim, in_dim = org_module.out_features, org_module.in_features
         self.lora_dim = max(1, min(int(rank), int(out_dim), int(in_dim)))
         # block swap 下被换出块的底模权重此时在 CPU（pinned），adapter 参数与正交基
         # 必须建在训练设备上（block swap 只搬冻结底模权重，不管它们）
