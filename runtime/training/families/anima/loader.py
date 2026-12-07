@@ -128,7 +128,8 @@ def place_model_for_block_swap(model, device, dtype, blocks_to_swap: int) -> int
 def load_anima_model(transformer_path, device, dtype, repo_root, *,
                      flash_attn: bool = True, blocks_to_swap: int = 0,
                      attention_backend: str = "",
-                     build_dtype=None, qlora: bool = False):
+                     build_dtype=None, qlora: bool = False,
+                     pre_quantize=None):
     """加载 Anima transformer 模型。
 
     `flash_attn=False` 显式禁用 flash_attn fast path（attention_backend=xformers/none
@@ -141,6 +142,10 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
     `qlora=True`：底模在 CPU 上以 bf16 构建、流式加载权重，再原地替换成
     bitsandbytes NF4 Linear，最后 `.to(device)` 触发量化。底模冻结，LoRA 走
     LyCORIS bypass。与 block swap 暂不兼容（见 training.quant_bnb）。
+
+    `pre_quantize`：QLoRA 专用的量化前钩子 ``fn(name, Linear)``；在每层被替换
+    成 4-bit 之前调用，此时权重仍是原始浮点。Ortho / T-LoRA(ortho) 用它预
+    计算 SVD 基（见 utils.ortho_adapter.build_qlora_basis_hook）。
     """
     # repo_root 参数保留但已不使用（sister 契约签名「可加不可减不可改」）：模型
     # 代码随仓库发布，走正常 import —— 单一模块身份，exec-load 已退役（多模型
@@ -247,7 +252,9 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
         from training.quant_bnb import replace_linear_with_4bit
 
         model.requires_grad_(False)
-        stats = replace_linear_with_4bit(model, compute_dtype=dtype)
+        stats = replace_linear_with_4bit(
+            model, compute_dtype=dtype, before_replace=pre_quantize,
+        )
         if stats["replaced"] == 0:
             raise RuntimeError(
                 "QLoRA 没有替换任何 Linear：底模可能已经是量化格式，或模型结构与 "

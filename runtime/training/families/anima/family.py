@@ -22,7 +22,7 @@ class AnimaFamily:
     def load_dit(self, path, device, dtype, *,
                  attention_backend: str = "flash_attn", repo_root=None,
                  purpose: str = "train", blocks_to_swap: int = 0,
-                 qlora: bool = False):
+                 qlora: bool = False, pre_quantize=None):
         from training.model_loading import enable_xformers
 
         # 推理与训练分流：推理直接以 bf16 构建（省掉 fp32 峰值），训练保持
@@ -47,6 +47,7 @@ class AnimaFamily:
                 blocks_to_swap=blocks_to_swap,
                 attention_backend=attention_backend,
                 qlora=qlora,
+                pre_quantize=pre_quantize,
             )
         if attention_backend == "xformers":
             enable_xformers(model)

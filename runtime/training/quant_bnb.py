@@ -82,6 +82,7 @@ def replace_linear_with_4bit(
     double_quant: bool = True,
     min_numel: int = MIN_4BIT_NUMEL,
     require_aligned: bool = True,
+    before_replace=None,
 ) -> dict[str, int]:
     """把 ``model`` 里满足条件的 ``nn.Linear`` 原地换成 ``Linear4bit``。
 
@@ -119,6 +120,9 @@ def replace_linear_with_4bit(
         if require_aligned and module.in_features % 64:
             stats["skipped_unaligned"] += 1
             continue
+        if before_replace is not None:
+            # Ortho / T-LoRA(ortho)：用原始浮点权重预计算 SVD 基，随后才压成 4-bit。
+            before_replace(name, module)
 
         new = Linear4bit(
             module.in_features,

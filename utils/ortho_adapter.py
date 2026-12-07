@@ -61,6 +61,57 @@ def _split_parent(root: nn.Module, module_name: str) -> tuple[nn.Module, str]:
     return parent, parts[-1]
 
 
+def _basis_dtype(weight: torch.Tensor) -> torch.dtype:
+    return weight.dtype if weight.dtype in (torch.float16, torch.bfloat16) else torch.float32
+
+
+def _svd_basis(weight: torch.Tensor, rank: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """从**浮点**权重算 Ortho 的 P/Q 基；4-bit 打包权重不可直接调用。"""
+    W = weight.detach().float()
+    out_dim, in_dim = W.shape
+    lora_dim = max(1, min(int(rank), int(out_dim), int(in_dim)))
+    q = min(lora_dim + 6, min(W.shape))
+    try:
+        U, _S_vals, V = torch.svd_lowrank(W, q=q, niter=2)
+        P_init = U[:, :lora_dim].contiguous()
+        Q_init = V[:, :lora_dim].T.contiguous()
+    except RuntimeError:
+        U, _S_vals, Vh = torch.linalg.svd(W, full_matrices=False)
+        P_init = U[:, :lora_dim].contiguous()
+        Q_init = Vh[:lora_dim, :].contiguous()
+    return P_init, Q_init
+
+
+def build_qlora_basis_hook(
+    preset: dict | None,
+    *,
+    rank: int,
+    plan: dict[str, tuple[torch.Tensor, torch.Tensor]] | None = None,
+):
+    """QLoRA 量化前钩子：对 preset 命中的层用 bf16 权重预计算 SVD 基。
+
+    返回 ``(hook, plan)``。``hook(name, module)`` 由
+    ``training.quant_bnb.replace_linear_with_4bit`` 在替换成 Linear4bit 之前
+    调用——此时权重还是原始浮点，能算出与算法语义一致的正交基；随后底模才
+    被压成 4-bit，bf16 权重释放。
+
+    ``plan`` 以模块名为键，注入时由 ``OrthoLoRAAdapter.set_init_plan`` 消费。
+    """
+    plan = {} if plan is None else plan
+
+    def hook(name: str, module: nn.Module) -> None:
+        if not _matches_preset(name, preset or {}):
+            return
+        if not module.weight.is_floating_point():
+            # 已量化层无法在此计算；注入时会带着清晰错误失败。
+            return
+        dtype = _basis_dtype(module.weight)
+        P, Q = _svd_basis(module.weight, rank)
+        plan[name] = (P.to(dtype=dtype), Q.to(dtype=dtype))
+
+    return hook, plan
+
+
 class OrthoLoRALinear(nn.Module):
     """Linear wrapper with Cayley-rotated SVD bases.
 
@@ -79,6 +130,7 @@ class OrthoLoRALinear(nn.Module):
         dropout: float = 0.0,
         rank_dropout: float = 0.0,
         module_dropout: float = 0.0,
+        init_basis: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> None:
         super().__init__()
         if not isinstance(org_module, nn.Linear):
@@ -88,7 +140,8 @@ class OrthoLoRALinear(nn.Module):
         self.org_module = org_module
         self.org_module.requires_grad_(False)
 
-        out_dim, in_dim = org_module.weight.shape
+        # 量化底模的 weight 是 packed（[N*K/2, 1]），逻辑维度只能取 in/out_features。
+        out_dim, in_dim = org_module.out_features, org_module.in_features
         self.lora_dim = max(1, min(int(rank), int(out_dim), int(in_dim)))
         alpha = float(self.lora_dim if alpha is None or alpha == 0 else alpha)
         self.scale = alpha / self.lora_dim
@@ -99,25 +152,33 @@ class OrthoLoRALinear(nn.Module):
         self.register_buffer("alpha", torch.tensor(alpha, dtype=torch.float32))
 
         device = org_module.weight.device
-        basis_dtype = org_module.weight.dtype if org_module.weight.dtype in (
-            torch.float16,
-            torch.bfloat16,
-        ) else torch.float32
+        if init_basis is not None:
+            P_init, Q_init = init_basis
+            if tuple(P_init.shape) != (out_dim, self.lora_dim) or tuple(Q_init.shape) != (
+                self.lora_dim, in_dim,
+            ):
+                raise ValueError(
+                    f"预计算 SVD 基形状不匹配 {lora_name}: "
+                    f"P={tuple(P_init.shape)} (期望 {(out_dim, self.lora_dim)}), "
+                    f"Q={tuple(Q_init.shape)} (期望 {(self.lora_dim, in_dim)})"
+                )
+            basis_dtype = _basis_dtype(P_init)
+            P_init = P_init.to(device=device, dtype=basis_dtype)
+            Q_init = Q_init.to(device=device, dtype=basis_dtype)
+        else:
+            if not org_module.weight.is_floating_point():
+                raise RuntimeError(
+                    f"4-bit 底模层 {lora_name} 缺少预计算 SVD 基："
+                    f"QLoRA + Ortho 必须通过 build_qlora_basis_hook 在量化前算好基。"
+                )
+            with torch.no_grad():
+                P_init, Q_init = _svd_basis(org_module.weight, self.lora_dim)
+            basis_dtype = _basis_dtype(org_module.weight)
+            P_init = P_init.to(device=device, dtype=basis_dtype)
+            Q_init = Q_init.to(device=device, dtype=basis_dtype)
 
-        with torch.no_grad():
-            W = org_module.weight.detach().float()
-            q = min(self.lora_dim + 6, min(W.shape))
-            try:
-                U, _S_vals, V = torch.svd_lowrank(W, q=q, niter=2)
-                P_init = U[:, : self.lora_dim].contiguous()
-                Q_init = V[:, : self.lora_dim].T.contiguous()
-            except RuntimeError:
-                U, _S_vals, Vh = torch.linalg.svd(W, full_matrices=False)
-                P_init = U[:, : self.lora_dim].contiguous()
-                Q_init = Vh[: self.lora_dim, :].contiguous()
-
-        self.register_buffer("P_basis", P_init.to(device=device, dtype=basis_dtype))
-        self.register_buffer("Q_basis", Q_init.to(device=device, dtype=basis_dtype))
+        self.register_buffer("P_basis", P_init)
+        self.register_buffer("Q_basis", Q_init)
         self.S_p = nn.Parameter(torch.zeros(self.lora_dim, self.lora_dim, device=device))
         self.S_q = nn.Parameter(torch.zeros(self.lora_dim, self.lora_dim, device=device))
         self.lambda_layer = nn.Parameter(torch.zeros(1, self.lora_dim, device=device))
@@ -237,6 +298,13 @@ class OrthoLoRAAdapter:
         self.use_lokr = False
         self._tlora_mask: Optional[torch.Tensor] = None
         self._tlora_arange: Optional[torch.Tensor] = None
+        self._init_plan: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def set_init_plan(
+        self, plan: dict[str, tuple[torch.Tensor, torch.Tensor]] | None,
+    ) -> None:
+        """QLoRA：接收 loader 在量化前用 bf16 权重算好的 SVD 基（按模块名）。"""
+        self._init_plan = dict(plan or {})
 
     def inject(self, model: nn.Module) -> dict[str, nn.Module]:
         replacements: list[tuple[str, nn.Module, str, nn.Linear]] = []
@@ -254,6 +322,7 @@ class OrthoLoRAAdapter:
                 dropout=self.dropout,
                 rank_dropout=self.rank_dropout,
                 module_dropout=self.module_dropout,
+                init_basis=self._init_plan.get(name),
             )
             setattr(parent, child_name, layer)
             self.loras.append(layer)

@@ -89,8 +89,17 @@ def _swap_vram_discount(ctx: TrainingContext) -> float:
         return 0.0
 
 
+def _needs_ortho_qlora_basis(args) -> bool:
+    """QLoRA 4-bit 底模下，哪些适配器需要量化前预计算 SVD 基。"""
+    lora_type = str(getattr(args, "lora_type", ""))
+    return lora_type == "ortho" or (
+        lora_type == "tlora" and bool(getattr(args, "tlora_use_ortho", False))
+    )
+
+
 def _load_dit(ctx: TrainingContext) -> None:
     args = ctx.args
+    ctx.qlora_basis_plan = {}
     backend = getattr(args, "attention_backend", "flash_attn")
     if backend == "none":
         logger.info(msg("train.attention_sdpa"))
@@ -120,6 +129,17 @@ def _load_dit(ctx: TrainingContext) -> None:
                 f"但 qlora_base=true。请关闭该选项或切换到 Anima 族。"
             )
         extra["qlora"] = True
+        if _needs_ortho_qlora_basis(args):
+            # Ortho / T-LoRA(ortho) 的基来自底模权重 SVD：必须在量化前用
+            # bf16 权重算好，等 Linear 变成 NF4 后就只剩打包码了。
+            from utils.ortho_adapter import build_qlora_basis_hook
+
+            hook, plan = build_qlora_basis_hook(
+                ctx.family.lora_preset(),
+                rank=int(getattr(args, "lora_rank", 32)),
+            )
+            extra["pre_quantize"] = hook
+            ctx.qlora_basis_plan = plan
     ctx.model = ctx.family.load_dit(
         args.transformer_path,
         ctx.device,
@@ -128,6 +148,10 @@ def _load_dit(ctx: TrainingContext) -> None:
         repo_root=ctx.repo_root,
         **extra,
     )
+    if ctx.qlora_basis_plan:
+        logger.info(msg(
+            "train.qlora_svd_basis_ready", n=len(ctx.qlora_basis_plan),
+        ))
     # 大权重 mmap 缓存页归还系统（13-26GB；真机换页卡死案例，训练同样受益）
     from training.sysmem import trim_working_set
 
@@ -206,6 +230,15 @@ def _inject_adapter(ctx: TrainingContext) -> None:
     from training.adapters import build_adapter
 
     ctx.injector = build_adapter(args, preset=ctx.family.lora_preset())
+    plan = getattr(ctx, "qlora_basis_plan", None)
+    if plan:
+        setter = getattr(ctx.injector, "set_init_plan", None)
+        if setter is None:
+            raise RuntimeError(
+                "QLoRA: 该适配器不支持预计算 SVD 基，不能用于 4-bit 底模的 "
+                "Ortho / T-LoRA(ortho) 路径。"
+            )
+        setter(plan)
     # LoRA 元数据 = 族标记（D13）+ 底模架构（lora_compat 契约：层数/通道/文件名，
     # 同族不同层数的 LoRA 靠它分辨）
     ctx.injector.metadata_extra = {
@@ -349,9 +382,12 @@ def _validate_int8_base(ctx: TrainingContext) -> bool:
 #: QLoRA 4-bit 底模下能正确训练的适配器：
 #: - lora / lokr / loha 走 LyCORIS bypass，只调用底模前向并单独计算增量；
 #: - riemann 包装层用 ``in_features/out_features`` 建低秩基（不是打包后的
-#:   ``weight.shape``），前向是 ``org(x) + ΔW(x)``，同样不碰底模数值。
-#: ortho / tlora 初始化要对底模权重做 SVD，4-bit 打包码下不可用——拒绝。
-_QLORA_LORA_TYPES = frozenset({"lora", "lokr", "loha", "riemann"})
+#:   ``weight.shape``），前向是 ``org(x) + ΔW(x)``，同样不碰底模数值；
+#: - ortho 与 tlora(use_ortho) 在量化前用 bf16 权重预计算 SVD 基
+#:   （pre_quantize hook），前向仍是 ``org(x) + ΔW(x)``。
+#: LyCORIS 默认 T-LoRA 的 SVD 初始化在库内部读 ``org_module.weight``，无法
+#: 从外部喂基——只放行 ``tlora_use_ortho=true`` 的 Ortho 路径。
+_QLORA_LORA_TYPES = frozenset({"lora", "lokr", "loha", "riemann", "ortho"})
 
 
 def _validate_qlora_base(ctx: TrainingContext) -> bool:
@@ -395,11 +431,18 @@ def _validate_qlora_base(ctx: TrainingContext) -> bool:
             "不正确。请关闭 DoRA 或改用 bf16 底模。"
         )
     lora_type = str(getattr(args, "lora_type", "lora"))
-    if lora_type not in _QLORA_LORA_TYPES:
+    if lora_type == "tlora":
+        if not bool(getattr(args, "tlora_use_ortho", False)):
+            problems.append(
+                "lora_type=tlora：QLoRA 只支持 tlora_use_ortho=true 的 Ortho 路径。"
+                "LyCORIS 默认 T-LoRA 的 SVD 初始化在库内部直接读底模权重，4-bit "
+                "打包码下不可用。请开启 tlora_use_ortho，或改用 bf16 底模。"
+            )
+    elif lora_type not in _QLORA_LORA_TYPES:
         problems.append(
             f"lora_type={lora_type}：该适配器要读底模权重的原始数值或形状，4-bit "
-            f"存储下不正确。请改用 {' / '.join(sorted(_QLORA_LORA_TYPES))}，"
-            f"或改用 bf16 底模。"
+            f"存储下不正确。请改用 {' / '.join(sorted(_QLORA_LORA_TYPES))} / "
+            f"tlora(tlora_use_ortho=true)，或改用 bf16 底模。"
         )
     if int(getattr(args, "blocks_to_swap", 0) or 0) > 0:
         problems.append(

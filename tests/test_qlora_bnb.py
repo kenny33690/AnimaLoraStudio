@@ -179,6 +179,61 @@ def test_riemann_on_nf4_base_uses_logical_dims_and_trains() -> None:
     )
 
 
+@_NEED_4BIT
+def test_ortho_on_nf4_uses_precomputed_basis() -> None:
+    from training.families.anima.preset import ANIMA_PRESET
+    from utils.ortho_adapter import (
+        OrthoLoRAAdapter,
+        _lora_name,
+        build_qlora_basis_hook,
+    )
+
+    torch.manual_seed(0)
+    model = _MockDiT(d=64).to(torch.bfloat16)
+    hook, plan = build_qlora_basis_hook(ANIMA_PRESET, rank=4)
+    replace_linear_with_4bit(
+        model, compute_dtype=torch.bfloat16, min_numel=0, before_replace=hook,
+    )
+    model = model.to("cuda")
+    assert len(plan) == 4, "预设应覆盖 q/k/v/output_proj"
+
+    # 哨兵基：注入后必须用 plan 里的值，而不是重新读 packed weight 现算
+    target = "q_proj"
+    _P, Q = plan[target]
+    sentinel = torch.zeros_like(_P)
+    sentinel[0, 0] = 1.0
+    plan[target] = (sentinel, Q)
+
+    adapter = OrthoLoRAAdapter(preset=ANIMA_PRESET, rank=4, alpha=4)
+    adapter.set_init_plan(plan)
+    adapter.inject(model)
+    by_name = {layer.lora_name: layer for layer in adapter.loras}
+    layer = by_name[_lora_name(target)]
+    assert torch.equal(layer.P_basis.cpu(), sentinel)
+
+    x = torch.randn(2, 64, dtype=torch.bfloat16, device="cuda", requires_grad=True)
+    model(x).sum().backward()
+    assert all(
+        p.grad is not None and torch.isfinite(p.grad).all()
+        for p in adapter.get_params()
+    )
+
+
+@_NEED_4BIT
+def test_ortho_on_nf4_without_plan_raises() -> None:
+    """没有预计算基时必须 fail-fast，不能拿 uint8 打包权重去 SVD。"""
+    from training.families.anima.preset import ANIMA_PRESET
+    from utils.ortho_adapter import OrthoLoRAAdapter
+
+    model = _MockDiT(d=64).to(torch.bfloat16)
+    replace_linear_with_4bit(model, compute_dtype=torch.bfloat16, min_numel=0)
+    model = model.to("cuda")
+
+    adapter = OrthoLoRAAdapter(preset=ANIMA_PRESET, rank=4, alpha=4)
+    with pytest.raises(RuntimeError, match="SVD"):
+        adapter.inject(model)
+
+
 # ─── 3. 组合校验 fail-fast ──────────────────────────────────────────────────
 
 
@@ -190,6 +245,8 @@ def _ctx(**args_overrides):
         grad_checkpoint=True,
         lora_dora=False,
         lora_type="lora",
+        tlora_use_ortho=False,
+        lora_rank=4,
         blocks_to_swap=0,
         transformer_path="",
     )
@@ -217,13 +274,24 @@ def test_validate_qlora_accepts_riemann(_qlora_env) -> None:
     assert _qlora_env._validate_qlora_base(_ctx(lora_type="riemann")) is True
 
 
+def test_validate_qlora_accepts_ortho(_qlora_env) -> None:
+    """Ortho 的 SVD 基在量化前预计算，4-bit 底模下可训练。"""
+    assert _qlora_env._validate_qlora_base(_ctx(lora_type="ortho")) is True
+
+
+def test_validate_qlora_accepts_tlora_ortho(_qlora_env) -> None:
+    """T-LoRA 只有 Ortho 路径（use_ortho=true）能吃预计算的基。"""
+    assert _qlora_env._validate_qlora_base(
+        _ctx(lora_type="tlora", tlora_use_ortho=True)
+    ) is True
+
+
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [
         ({"grad_checkpoint": False}, "grad_checkpoint"),
         ({"lora_dora": True}, "lora_dora"),
-        ({"lora_type": "ortho"}, "lora_type"),
-        ({"lora_type": "tlora"}, "lora_type"),
+        ({"lora_type": "tlora"}, "tlora_use_ortho"),
         ({"blocks_to_swap": 8}, "blocks_to_swap"),
     ],
 )

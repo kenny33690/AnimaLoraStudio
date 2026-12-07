@@ -68,6 +68,9 @@ class TrainingContext:
     # 对循环 opaque —— 多模型 PR-2b D15，替代原 qwen_model/qwen_tok/t5_tok 三字段）
     text_stack: Any = None
     injector: Any = None
+    # QLoRA：量化前用 bf16 权重预计算的 SVD 基（Ortho / T-LoRA(ortho)），
+    # models_phase 填充，adapter 注入时消费。普通/bf16 底模为 None。
+    qlora_basis_plan: Any = None
 
     # ─── dataset_phase 填充 ───
     bucket_mgr: Any = None
