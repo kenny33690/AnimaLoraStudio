@@ -19,6 +19,7 @@ from studio.services.inference.checkpoint_arch import (
 from training.model_loading import (
     _load_safetensors_state_dict,
     _load_weights_best_effort,
+    _load_weights_streaming,
 )
 
 logger = logging.getLogger(__name__)
@@ -127,7 +128,7 @@ def place_model_for_block_swap(model, device, dtype, blocks_to_swap: int) -> int
 def load_anima_model(transformer_path, device, dtype, repo_root, *,
                      flash_attn: bool = True, blocks_to_swap: int = 0,
                      attention_backend: str = "",
-                     build_dtype=None):
+                     build_dtype=None, qlora: bool = False):
     """加载 Anima transformer 模型。
 
     `flash_attn=False` 显式禁用 flash_attn fast path（attention_backend=xformers/none
@@ -136,6 +137,10 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
 
     `attention_backend` 只用于日志：告诉用户「flash_attn 没开是因为你选了哪个
     backend」，与「装没装 flash_attn 包」是两个不同的原因。
+
+    `qlora=True`：底模在 CPU 上以 bf16 构建、流式加载权重，再原地替换成
+    bitsandbytes NF4 Linear，最后 `.to(device)` 触发量化。底模冻结，LoRA 走
+    LyCORIS bypass。与 block swap 暂不兼容（见 training.quant_bnb）。
     """
     # repo_root 参数保留但已不使用（sister 契约签名「可加不可减不可改」）：模型
     # 代码随仓库发布，走正常 import —— 单一模块身份，exec-load 已退役（多模型
@@ -182,8 +187,15 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
 
     # 从 checkpoint header 推断架构（层数由文件决定，不查表）
     arch = inspect_anima_checkpoint(transformer_path)
+    if qlora:
+        if blocks_to_swap > 0:
+            raise ValueError(
+                "QLoRA 4-bit 底模暂不支持 block swap：请把 blocks_to_swap 设为 0。"
+            )
+        # 4-bit 底模同样先以目标 dtype 建，避免 fp32 的 2× 峰值。
+        build_dtype = build_dtype or dtype
     if build_dtype is not None:
-        # 推理专用：直接以目标 dtype 构建，避免「fp32 建 → cast」的 2× 峰值。
+        # 直接以目标 dtype 构建，避免「fp32 建 → cast」的 2× 峰值。
         # 显式写 dtype 的 buffer（RoPE 的 seq / dim_*_range）仍是 fp32；其余
         # persistent buffer 会被 checkpoint 权重覆盖，不受构建 dtype 影响。
         import torch
@@ -195,18 +207,31 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
         finally:
             torch.set_default_dtype(prev_dtype)
         logger.info(
-            "inference loader: built Anima directly in %s (no fp32 staging copy)",
-            build_dtype,
+            "loader: built Anima directly in %s (no fp32 staging copy)%s",
+            build_dtype, " [qlora]" if qlora else "",
         )
     else:
         model = Anima(**arch_to_config(arch))
 
     # 加载权重
-    sd = drop_derived_buffers(_load_safetensors_state_dict(Path(transformer_path)))
-    info = _load_weights_best_effort(model, sd, label="Transformer")
+    if qlora:
+        # 流式加载：峰值只多一个张量，避免整份 bf16 state_dict 与模型同时驻留
+        # （9.7GB 内存机器上这是能否起来的关键）。派生 RoPE buffer 交给本地重算。
+        info = _load_weights_streaming(
+            model, Path(transformer_path), label="Transformer",
+            skip_key=lambda key: bool(_DERIVED_BUFFER_RE.search(key)),
+            cast_dtype=dtype,
+        )
+        loaded_keys = info.pop("_loaded_keys", set())
+    else:
+        sd = drop_derived_buffers(_load_safetensors_state_dict(Path(transformer_path)))
+        info = _load_weights_best_effort(model, sd, label="Transformer")
+        loaded_keys = set(sd.keys())
+        del sd
+    del info
 
     # 如果 checkpoint 中完全没有 llm_adapter 权重，随机初始化会把 cross-attn 条件搞乱，直接禁用更安全
-    has_llm_adapter = any("llm_adapter" in k for k in sd.keys())
+    has_llm_adapter = any("llm_adapter" in k for k in loaded_keys)
     if not has_llm_adapter and hasattr(model, "llm_adapter"):
         try:
             model.llm_adapter = None
@@ -216,7 +241,29 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
             )
         except Exception:
             pass
-    if blocks_to_swap > 0:
+    if qlora:
+        # 必须先在 CPU 完成替换，再 .to(device)：Linear4bit 在 to(cuda) 时才
+        # 真正量化并释放 bf16 原权重；先上卡再换会同时占 bf16 + 4-bit 两份。
+        from training.quant_bnb import replace_linear_with_4bit
+
+        model.requires_grad_(False)
+        stats = replace_linear_with_4bit(model, compute_dtype=dtype)
+        if stats["replaced"] == 0:
+            raise RuntimeError(
+                "QLoRA 没有替换任何 Linear：底模可能已经是量化格式，或模型结构与 "
+                "预期不符。请检查 transformer_path。"
+            )
+        logger.info(msg(
+            "train.qlora_base_ready",
+            replaced=stats["replaced"],
+            skipped=(
+                stats["skipped_small"] + stats["skipped_nonfloat"]
+                + stats["skipped_unaligned"]
+            ),
+        ))
+        # 不能传 dtype=：会把 uint8 打包权重转回浮点，bnb 的量化状态会失效。
+        model = model.to(device=device)
+    elif blocks_to_swap > 0:
         place_model_for_block_swap(model, device, dtype, blocks_to_swap)
     else:
         model = model.to(device=device, dtype=dtype)

@@ -337,6 +337,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh": "检测到 int8 底模（{format}）: 权重以 int8 常驻显存，前向时逐层反量化计算，LoRA 增量单独计算",
         "en": "int8 base model detected ({format}): weights stay in int8 in VRAM, each layer is dequantized for the forward pass, LoRA deltas are computed separately",
     },
+    "train.qlora_base_detected": {
+        "zh": "启用 QLoRA 4-bit 底模（bitsandbytes NF4）: 底模冻结并常驻 4-bit，前向时逐层反量化，LoRA 增量单独计算",
+        "en": "QLoRA 4-bit base enabled (bitsandbytes NF4): the frozen base stays in 4-bit, each layer is dequantized for the forward pass, LoRA deltas are computed separately",
+    },
+    "train.qlora_base_ready": {
+        "zh": "QLoRA 底模就绪: {replaced} 个 Linear 已转为 NF4（跳过 {skipped} 个小层 / 非浮点层）",
+        "en": "QLoRA base ready: {replaced} Linear layers converted to NF4 ({skipped} small/non-float layers skipped)",
+    },
     "train.moss_loading_text_encoder": {
         "zh": "加载文本编码器: Qwen3.5-9B（{path}）",
         "en": "Loading text encoder: Qwen3.5-9B ({path})",

@@ -22,6 +22,7 @@ FAMILY_CAPABILITIES: dict[str, frozenset] = {
     "anima": frozenset({
         "navit", "sra", "leap", "compile_blocks",
         "caption_tag_ops", "online_text", "masked_loss", "block_swap",
+        "qlora_base",
     }),
     "krea2": frozenset({"masked_loss", "text_cache", "block_swap"}),
     "moss": frozenset({
@@ -151,6 +152,7 @@ FIELD_CAPABILITY_REQUIREMENTS: dict[str, str] = {
     "shuffle_caption": "caption_tag_ops",
     "keep_tokens": "caption_tag_ops",
     "tag_dropout": "caption_tag_ops",
+    "qlora_base": "qlora_base",
 }
 
 

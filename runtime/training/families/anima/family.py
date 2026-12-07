@@ -21,12 +21,15 @@ class AnimaFamily:
     # ── 加载 ─────────────────────────────────────────────────────────────
     def load_dit(self, path, device, dtype, *,
                  attention_backend: str = "flash_attn", repo_root=None,
-                 purpose: str = "train", blocks_to_swap: int = 0):
+                 purpose: str = "train", blocks_to_swap: int = 0,
+                 qlora: bool = False):
         from training.model_loading import enable_xformers
 
         # 推理与训练分流：推理直接以 bf16 构建（省掉 fp32 峰值），训练保持
         # 原来的 fp32 构建 + cast，数值路径完全不变。
         if purpose == "generate":
+            if qlora:
+                raise ValueError("QLoRA 4-bit 底模只用于训练，推理请走普通加载路径。")
             from training.families.anima.loader import load_anima_model_inference
 
             model = load_anima_model_inference(
@@ -43,6 +46,7 @@ class AnimaFamily:
                 flash_attn=(attention_backend == "flash_attn"),
                 blocks_to_swap=blocks_to_swap,
                 attention_backend=attention_backend,
+                qlora=qlora,
             )
         if attention_backend == "xformers":
             enable_xformers(model)

@@ -111,6 +111,15 @@ def _load_dit(ctx: TrainingContext) -> None:
             "block_swap: planned swap_blocks=%d (tail blocks stay in pinned memory, "
             "never loaded to VRAM)", blocks_to_swap,
         )
+    if bool(getattr(args, "qlora_base", False)):
+        # 能力位在 schema 侧只对 Anima 显示；裸 CLI / 旧 yaml 仍可能带上，
+        # 这里 fail-fast，避免把未知 kwarg 传给别的族 loader。
+        if "qlora_base" not in ctx.family.spec.capabilities:
+            raise RuntimeError(
+                f"model_family='{ctx.family.spec.family_id}' 不支持 QLoRA 4-bit 底模，"
+                f"但 qlora_base=true。请关闭该选项或切换到 Anima 族。"
+            )
+        extra["qlora"] = True
     ctx.model = ctx.family.load_dit(
         args.transformer_path,
         ctx.device,
@@ -337,6 +346,93 @@ def _validate_int8_base(ctx: TrainingContext) -> bool:
     return True
 
 
+#: QLoRA 4-bit 底模下能正确训练的适配器：LyCORIS 的 lora / lokr / loha 走 bypass，
+#: 只调用底模前向并单独计算增量。ortho / tlora 初始化或前向要读底模原始数值；
+#: riemann 包装层按 ``weight.shape`` 建低秩矩阵，4-bit 打包后的形状是 [N, K/2]，
+#: 会静默错位——三者都拒绝。
+_QLORA_LORA_TYPES = frozenset({"lora", "lokr", "loha"})
+
+
+def _validate_qlora_base(ctx: TrainingContext) -> bool:
+    """QLoRA（bitsandbytes NF4 底模）的组合校验，口径同 fp8 / int8 底模。
+
+    与它们不同的是：量化不是 checkpoint 自带的属性，而是用户在设置里显式
+    打开的运行时选择，所以必须主动校验依赖、设备与适配器组合。
+    """
+    args = ctx.args
+    if not bool(getattr(args, "qlora_base", False)):
+        return False
+
+    spec = getattr(getattr(ctx, "family", None), "spec", None)
+    family_id = getattr(spec, "family_id", "?")
+    if "qlora_base" not in getattr(spec, "capabilities", ()):
+        raise RuntimeError(
+            f"model_family='{family_id}' 不支持 QLoRA 4-bit 底模（当前仅 anima）。"
+            f"请在设置里关闭 qlora_base，或切换到 Anima 族。"
+        )
+
+    from training.quant_bnb import bnb_available
+
+    problems = []
+    if not bnb_available():
+        problems.append(
+            "未安装 bitsandbytes：pip install 'bitsandbytes>=0.50'"
+            "（Windows 官方轮子支持有限，未安装时请改用 bf16 / int8 / fp8 底模）。"
+        )
+    import torch
+
+    if not torch.cuda.is_available():
+        problems.append("bitsandbytes 4-bit 量化需要 CUDA，当前没有可用 GPU。")
+    if not bool(getattr(args, "grad_checkpoint", True)):
+        problems.append(
+            "grad_checkpoint=false：4-bit 底模的逐层反量化临时权重会被 autograd "
+            "全量驻留，显存占用反超 bf16。请开启梯度检查点。"
+        )
+    if bool(getattr(args, "lora_dora", False)):
+        problems.append(
+            "lora_dora=true：DoRA 初始化读取底模权重数值，4-bit 存储下数值"
+            "不正确。请关闭 DoRA 或改用 bf16 底模。"
+        )
+    lora_type = str(getattr(args, "lora_type", "lora"))
+    if lora_type not in _QLORA_LORA_TYPES:
+        problems.append(
+            f"lora_type={lora_type}：该适配器要读底模权重的原始数值或形状，4-bit "
+            f"存储下不正确。请改用 {' / '.join(sorted(_QLORA_LORA_TYPES))}，"
+            f"或改用 bf16 底模。"
+        )
+    if int(getattr(args, "blocks_to_swap", 0) or 0) > 0:
+        problems.append(
+            "blocks_to_swap>0：QLoRA 暂不支持 block swap（pinned 预算按 int8/浮点"
+            "字节数估算，4-bit 打包会失真）。请把 blocks_to_swap 设为 0。"
+        )
+
+    # 已经是量化存储的 checkpoint 不能再套一层 4-bit（数值/形状都不可逆）。
+    path = getattr(args, "transformer_path", "") or ""
+    try:
+        from studio.services.inference.checkpoint_arch import (
+            CheckpointInspectError,
+            detect_unsupported_quant,
+            read_safetensors_header,
+        )
+        from training.families.krea2.loader import checkpoint_contains_fp8
+
+        is_quantized = checkpoint_contains_fp8(path) or (
+            detect_unsupported_quant(read_safetensors_header(path), path=path) is not None
+        )
+    except (OSError, CheckpointInspectError):
+        is_quantized = False  # 文件问题留给 loader 报
+    if is_quantized:
+        problems.append(
+            "底模已经是 fp8 / int8 量化权重：qlora_base 只接受 bf16 checkpoint。"
+            "请改用对应量化底模路径，或换回 bf16 权重。"
+        )
+
+    if problems:
+        raise RuntimeError("QLoRA 4-bit 底模与当前配置不兼容：\n- " + "\n- ".join(problems))
+    logger.info(msg("train.qlora_base_detected"))
+    return True
+
+
 def run(ctx: TrainingContext) -> None:
     """Resolve paths and load either the complete stack or the cache-first half."""
     from training.sysmem import check_load_budget, guard_enabled_from_env
@@ -344,9 +440,12 @@ def run(ctx: TrainingContext) -> None:
     if ctx.family is None:
         ctx.family = resolve_family(ctx.args)
     _resolve_paths(ctx)
-    # 「量化底模」：fp8 或 int8。传给 prepare_adapter 的 fp8_base 语义即「冻结底模是
-    # 量化存储、适配器须走 bypass」，int8 与 fp8 同一处理
-    fp8_base = _validate_fp8_base(ctx) or _validate_int8_base(ctx)
+    # 「量化底模」：fp8 / int8 / QLoRA 4-bit。传给 prepare_adapter 的 fp8_base
+    # 语义即「冻结底模是量化存储、适配器须走 bypass」，三者同一处理。
+    fp8_base = _validate_fp8_base(ctx)
+    int8_base = _validate_int8_base(ctx)
+    qlora_base = _validate_qlora_base(ctx)
+    quant_base = fp8_base or int8_base or qlora_base
 
     # Adapter-specific startup work stays behind the plugin registry.  For
     # LyCORIS optional kernels this runs an isolated CUDA F/B probe before the
@@ -358,7 +457,7 @@ def run(ctx: TrainingContext) -> None:
         ctx.args,
         device=ctx.device,
         dtype=ctx.dtype,
-        fp8_base=fp8_base,
+        fp8_base=quant_base,
     )
 
     if _defer_dit_for_text_cache(ctx):

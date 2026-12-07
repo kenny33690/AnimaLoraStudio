@@ -254,27 +254,19 @@ def resolve_path_best_effort(path_str: str, bases: list[Path]) -> str:
     return path_str
 
 
-def _load_weights_best_effort(model: torch.nn.Module, sd: dict, label: str) -> dict:
-    """
-    更健壮的权重加载：
-    - 自动尝试剥离常见前缀（model./module./...）
-    - 打印匹配率、missing/unexpected
-    - 关键模块未加载时直接报错（避免"采样全噪点"还继续训练）
-    """
-    model_keys = set(model.state_dict().keys())
-    sd_keys = list(sd.keys())
-    prefixes, matched = _pick_best_prefix_remap(sd_keys, model_keys)
-    # Common path is no prefix remap. Reusing the original dict avoids building
-    # another large key->tensor mapping while loading multi-GB checkpoints.
-    remapped = sd if not prefixes else {_strip_prefixes(k, prefixes): v for k, v in sd.items()}
+def _report_weight_load(
+    model_keys: set[str], loaded_keys: list[str], label: str, remap_name: str,
+) -> dict:
+    """统一的覆盖率 / missing / unexpected 报告与关键层硬校验。
 
-    incompatible = model.load_state_dict(remapped, strict=False)
-    missing = list(getattr(incompatible, "missing_keys", []) or [])
-    unexpected = list(getattr(incompatible, "unexpected_keys", []) or [])
-
-    matched_after = len(set(remapped.keys()) & model_keys)
+    整份 state_dict 路径（:func:`_load_weights_best_effort`）和流式路径
+    （:func:`_load_weights_streaming`）共用，避免两套口径漂移。
+    """
+    loaded = set(loaded_keys)
+    matched_after = len(loaded & model_keys)
     coverage = matched_after / max(1, len(model_keys))
-    remap_name = "+".join(prefixes) if prefixes else "none"
+    missing = sorted(model_keys - loaded)
+    unexpected = sorted(loaded - model_keys)
 
     logger.info(msg(
         "train.weights_loaded",
@@ -315,6 +307,77 @@ def _load_weights_best_effort(model: torch.nn.Module, sd: dict, label: str) -> d
         "missing": missing,
         "unexpected": unexpected,
     }
+
+
+def _load_weights_best_effort(model: torch.nn.Module, sd: dict, label: str) -> dict:
+    """
+    更健壮的权重加载：
+    - 自动尝试剥离常见前缀（model./module./...）
+    - 打印匹配率、missing/unexpected
+    - 关键模块未加载时直接报错（避免"采样全噪点"还继续训练）
+    """
+    model_keys = set(model.state_dict().keys())
+    sd_keys = list(sd.keys())
+    prefixes, _matched = _pick_best_prefix_remap(sd_keys, model_keys)
+    # Common path is no prefix remap. Reusing the original dict avoids building
+    # another large key->tensor mapping while loading multi-GB checkpoints.
+    remapped = sd if not prefixes else {_strip_prefixes(k, prefixes): v for k, v in sd.items()}
+
+    model.load_state_dict(remapped, strict=False)
+    remap_name = "+".join(prefixes) if prefixes else "none"
+    return _report_weight_load(model_keys, list(remapped.keys()), label, remap_name)
+
+
+def _load_weights_streaming(
+    model: torch.nn.Module,
+    path: Path,
+    label: str,
+    *,
+    skip_key=None,
+    cast_dtype: torch.dtype | None = None,
+) -> dict:
+    """逐 key 流式加载 safetensors，峰值只多一个张量（不驻留整份 state_dict）。
+
+    QLoRA 的 4-bit 替换在 CPU 上完成，如果沿用 ``_load_safetensors_state_dict``
+    会把 bf16 权重同时保留两份（模型 + state_dict），9.7GB 内存的机器会开始
+    换页。这里按 key ``get_tensor`` → ``load_state_dict(assign=True)``，加载完
+    立即释放。
+
+    ``skip_key``：接收单键的可调用对象，返回 True 的键（如 Anima 的派生 RoPE
+    buffer）不加载，交给模型本地重算。前缀剥离与关键层校验与整份加载一致。
+    """
+    from safetensors import safe_open
+
+    model_keys = set(model.state_dict().keys())
+    with safe_open(str(path), framework="pt", device="cpu") as handle:
+        raw_keys = [
+            k for k in handle.keys()
+            if not (skip_key is not None and skip_key(k))
+        ]
+        prefixes, _matched = _pick_best_prefix_remap(raw_keys, model_keys)
+        mapped = [_strip_prefixes(k, prefixes) for k in raw_keys]
+        remap_name = "+".join(prefixes) if prefixes else "none"
+        for raw, name in zip(raw_keys, mapped):
+            if name not in model_keys:
+                continue  # 交给 _report_weight_load 统计 unexpected
+            try:
+                tensor = handle.get_tensor(raw)
+                if cast_dtype is not None and tensor.is_floating_point():
+                    # checkpoint 可能是 fp32；QLoRA 要按 bf16 低峰值加载
+                    tensor = tensor.to(cast_dtype)
+                # assign=True 直接接管张量（不做 copy）；逐 key 调用避免整份
+                # state_dict 常驻。strict=False 时其余键只是报告 missing，不改动。
+                model.load_state_dict({name: tensor}, strict=False, assign=True)
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    f"{label} 权重 {raw} 加载失败（remap={remap_name}）: {exc}"
+                ) from exc
+            del tensor
+
+    info = _report_weight_load(model_keys, mapped, label, remap_name)
+    # 供调用方做 llm_adapter 之类的键存在性判断（不进公开报告面）
+    info["_loaded_keys"] = {n for n in mapped if n in model_keys}
+    return info
 
 
 # 兼容 re-export（sister/loop 现有 import 面；多模型 PR-2b 移居 families/anima/forward.py）

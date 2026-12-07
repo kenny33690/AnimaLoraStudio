@@ -53,6 +53,11 @@ class TrainingConfig(BaseModel):
         description="模型族。决定训练走哪套模型实现；其余字段按族能力自动显隐。切换将重算模型路径并重置族相关默认值",
         json_schema_extra=_meta("model"),
     )
+    qlora_base: bool = Field(
+        False,
+        description="QLoRA 4-bit 底模（bitsandbytes NF4）：冻结底模以 4-bit 常驻显存，LoRA 仍以 bf16 训练，底模显存约为 bf16 的 1/3.5。需自行安装 bitsandbytes（Linux/CUDA，Windows 支持有限）；必须开启梯度检查点，且不支持 DoRA / Ortho / Riemann / T-LoRA 与 block swap",
+        json_schema_extra=_meta("model", show_when=cap_gate("qlora_base")),
+    )
     transformer_path: str = Field(
         "models/diffusion_models/anima-base-v1.0.safetensors",
         description="主扩散模型权重（.safetensors）",

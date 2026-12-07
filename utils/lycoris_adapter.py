@@ -223,6 +223,21 @@ class LycorisAdapter:
             extra["bypass_mode"] = True
             logger.debug("int8 base detected: %s forward switched to bypass mode", self.algo)
 
+        # bitsandbytes NF4 (QLoRA)：权重是 uint8 打包 + quant_state，只有 bnb 的
+        # 前向知道怎么反量化。LyCORIS 对非原生 Linear 子类会自动切 bypass，但
+        # 这里显式钉住，避免 LoKr 依赖启发式（DoRA 已在 trainer 侧拒绝）。
+        has_bnb_4bit_base = any(
+            isinstance(module, nn.Linear) and module.__class__.__name__ == "Linear4bit"
+            for module in model.modules()
+        )
+        if (
+            has_bnb_4bit_base
+            and self.algo in {"lora", "lokr", "loha"}
+            and not self.weight_decompose
+        ):
+            extra["bypass_mode"] = True
+            logger.debug("bnb 4-bit base detected: %s forward switched to bypass mode", self.algo)
+
         with _suppress_lokr_dropout_spam() as _dropout_filter:
             self.network = LycorisNetwork(
                 model,
