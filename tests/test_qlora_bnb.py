@@ -219,6 +219,35 @@ def test_ortho_on_nf4_uses_precomputed_basis() -> None:
     )
 
 
+def test_basis_hook_rejects_cuda_when_unavailable(monkeypatch) -> None:
+    from utils import ortho_adapter
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    with pytest.raises(RuntimeError, match="CUDA"):
+        ortho_adapter.build_qlora_basis_hook({}, rank=4, svd_device="cuda")
+
+
+@_NEED_4BIT
+def test_ortho_qlora_basis_hook_computes_on_cuda() -> None:
+    """svd_device=cuda：SVD 在 GPU 上算，P/Q 仍以 CPU bf16 存 plan。"""
+    from training.families.anima.preset import ANIMA_PRESET
+    from utils.ortho_adapter import build_qlora_basis_hook
+
+    torch.manual_seed(0)
+    model = _MockDiT(d=64).to(torch.bfloat16)
+    hook, plan = build_qlora_basis_hook(
+        ANIMA_PRESET, rank=4, svd_device="cuda",
+    )
+    replace_linear_with_4bit(
+        model, compute_dtype=torch.bfloat16, min_numel=0, before_replace=hook,
+    )
+    assert len(plan) == 4
+    for P, Q in plan.values():
+        assert P.device.type == "cpu" and Q.device.type == "cpu"
+        assert P.dtype == torch.bfloat16 and Q.dtype == torch.bfloat16
+        assert tuple(P.shape) == (64, 4) and tuple(Q.shape) == (4, 64)
+
+
 @_NEED_4BIT
 def test_ortho_on_nf4_without_plan_raises() -> None:
     """没有预计算基时必须 fail-fast，不能拿 uint8 打包权重去 SVD。"""

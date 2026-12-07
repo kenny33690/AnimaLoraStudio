@@ -82,11 +82,23 @@ def _svd_basis(weight: torch.Tensor, rank: int) -> tuple[torch.Tensor, torch.Ten
     return P_init, Q_init
 
 
+def _resolve_svd_device(svd_device) -> torch.device:
+    if svd_device in (None, "auto"):
+        svd_device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(svd_device)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError(
+            f"QLoRA SVD 指定在 {device} 计算，但当前没有可用的 CUDA 设备"
+        )
+    return device
+
+
 def build_qlora_basis_hook(
     preset: dict | None,
     *,
     rank: int,
     plan: dict[str, tuple[torch.Tensor, torch.Tensor]] | None = None,
+    svd_device="cpu",
 ):
     """QLoRA 量化前钩子：对 preset 命中的层用 bf16 权重预计算 SVD 基。
 
@@ -95,9 +107,15 @@ def build_qlora_basis_hook(
     调用——此时权重还是原始浮点，能算出与算法语义一致的正交基；随后底模才
     被压成 4-bit，bf16 权重释放。
 
+    ``svd_device``：SVD 计算设备。默认 ``"cpu"``；QLoRA 训练路径传训练设备
+    （通常 ``"cuda"``），把逐层 SVD 放到 GPU 上算——rank 32/64 时比 CPU 快
+    一个数量级。每层只临时搬运一份 fp32 权重，算完把 P/Q 拷回 CPU 存 plan，
+    不长期占显存。
+
     ``plan`` 以模块名为键，注入时由 ``OrthoLoRAAdapter.set_init_plan`` 消费。
     """
     plan = {} if plan is None else plan
+    device = _resolve_svd_device(svd_device)
 
     def hook(name: str, module: nn.Module) -> None:
         if not _matches_preset(name, preset or {}):
@@ -106,8 +124,15 @@ def build_qlora_basis_hook(
             # 已量化层无法在此计算；注入时会带着清晰错误失败。
             return
         dtype = _basis_dtype(module.weight)
-        P, Q = _svd_basis(module.weight, rank)
-        plan[name] = (P.to(dtype=dtype), Q.to(dtype=dtype))
+        W = module.weight.detach().float()
+        if device.type != "cpu":
+            W = W.to(device=device)
+        P, Q = _svd_basis(W, rank)
+        # 基只在注入时用一次，存 CPU 避免长期占显存；dtype 跟随底模。
+        plan[name] = (
+            P.to(device="cpu", dtype=dtype),
+            Q.to(device="cpu", dtype=dtype),
+        )
 
     return hook, plan
 

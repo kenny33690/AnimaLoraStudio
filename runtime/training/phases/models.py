@@ -137,6 +137,8 @@ def _load_dit(ctx: TrainingContext) -> None:
             hook, plan = build_qlora_basis_hook(
                 ctx.family.lora_preset(),
                 rank=int(getattr(args, "lora_rank", 32)),
+                # GPU 逐层 SVD：rank 32/64 时比 CPU 快一个数量级；基算完回 CPU。
+                svd_device=ctx.device,
             )
             extra["pre_quantize"] = hook
             ctx.qlora_basis_plan = plan
@@ -150,7 +152,9 @@ def _load_dit(ctx: TrainingContext) -> None:
     )
     if ctx.qlora_basis_plan:
         logger.info(msg(
-            "train.qlora_svd_basis_ready", n=len(ctx.qlora_basis_plan),
+            "train.qlora_svd_basis_ready",
+            n=len(ctx.qlora_basis_plan),
+            device=str(ctx.device),
         ))
     # 大权重 mmap 缓存页归还系统（13-26GB；真机换页卡死案例，训练同样受益）
     from training.sysmem import trim_working_set

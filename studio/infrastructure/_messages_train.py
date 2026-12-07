@@ -346,8 +346,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "QLoRA base ready: {replaced} Linear layers converted to NF4 ({skipped} small/non-float layers skipped)",
     },
     "train.qlora_svd_basis_ready": {
-        "zh": "QLoRA 初始化: 已在量化前为 {n} 个 target 层预计算 SVD 基（Ortho / T-LoRA）",
-        "en": "QLoRA init: precomputed SVD bases for {n} target layers before quantization (Ortho / T-LoRA)",
+        "zh": "QLoRA 初始化: 已在量化前为 {n} 个 target 层预计算 SVD 基（{device}，Ortho / T-LoRA）",
+        "en": "QLoRA init: precomputed SVD bases for {n} target layers before quantization ({device}, Ortho / T-LoRA)",
     },
     "train.moss_loading_text_encoder": {
         "zh": "加载文本编码器: Qwen3.5-9B（{path}）",
